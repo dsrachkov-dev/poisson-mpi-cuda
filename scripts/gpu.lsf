@@ -1,0 +1,36 @@
+#!/bin/bash
+#BSUB -q short
+#BSUB -J poisson-check
+#BSUB -n 20
+#BSUB -x
+#BSUB -R "span[hosts=1]"
+#BSUB -W 00:05
+#BSUB -oo check-%J.out
+#BSUB -eo check-%J.err
+set -eo pipefail
+source /etc/profile.d/modules.sh
+module load OpenMPI/4.0.2
+cd "$LS_SUBCWD"
+nvidia-smi
+export OMP_NUM_THREADS=1
+export LC_ALL=C
+mkdir "check-$LSB_JOBID"
+cd "check-$LSB_JOBID"
+../build/poisson_seq --m 80 --n 80 --output seq.csv
+for p in 1 2; do
+    mpirun -np "$p" ../build/poisson_gpu --m 80 --n 80 --output "gpu$p.csv"
+done
+python3 - <<'PY'
+import csv
+def read(name):
+    with open(name+'.csv') as stream:
+        return [float(r['w']) for r in csv.DictReader(stream)]
+ref=read('seq')
+for name in ['gpu1','gpu2']:
+    values=read(name)
+    assert len(ref)==len(values)==6561
+    err=max(abs(x-y) for x,y in zip(values,ref))
+    print(name,err)
+    assert err<1e-7
+PY
+mpirun -np 1 ../build/poisson_gpu --m 800 --n 1200

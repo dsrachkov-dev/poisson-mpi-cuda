@@ -7,7 +7,7 @@ import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FILES = (
-    "Makefile", "README.md", "src/main.cpp", "src/geometry.hpp", "src/solver.hpp",
+    "Makefile", "README.md", "src/main.cpp", "src/gpu.cuh", "scripts/gpu.lsf", "scripts/compare.lsf", "src/geometry.hpp", "src/solver.hpp",
     "scripts/benchmark.py", "scripts/build_mac.sh", "scripts/pin_rank.py",
     "scripts/polus.lsf", "scripts/cases.csv", "scripts/prepare_jobs.py", "scripts/package.py",
     "tests/test_core.cpp", "tests/check_versions.py", "tests/check_reference.py",

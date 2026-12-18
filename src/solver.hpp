@@ -15,6 +15,18 @@
 #include <omp.h>
 #endif
 
+inline double now() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+enum Phase { SETUP, INIT, APPLY, REDUCE, UPDATE, DIRECTION, HALO, GLOBAL, H2D, D2H, FINISH, PHASES };
+static double phaseTime[PHASES]={};
+struct Timer {
+    int phase;
+    double start;
+    Timer(int i):phase(i),start(now()) {}
+    ~Timer() { phaseTime[phase]+=now()-start; }
+};
+
 using Vector = std::vector<double>;
 
 class CompensatedSum {
@@ -99,6 +111,7 @@ public:
 
     void sum(double* values, int count) const {
 #ifdef USE_MPI
+        Timer timer(GLOBAL);
         MPI_Allreduce(MPI_IN_PLACE, values, count, MPI_DOUBLE, MPI_SUM, comm);
 #else
         (void)values; (void)count;
@@ -120,6 +133,7 @@ public:
 
     void exchange(Vector& v) const {
 #ifdef USE_MPI
+        Timer timer(HALO);
         MPI_Sendrecv(&v[index(1,1)], 1, column, left, 0,
                      &v[index(nx+1,1)], 1, column, right, 0, comm, MPI_STATUS_IGNORE);
         MPI_Sendrecv(&v[index(nx,1)], 1, column, right, 1,
@@ -135,6 +149,7 @@ public:
 
     void apply(Vector& v, Vector& result) const {
         exchange(v);
+        Timer timer(APPLY);
         const double ax = 1/(hx*hx), ay = 1/(hy*hy);
 #ifdef _OPENMP
 #pragma omp parallel for collapse(2) schedule(static)
@@ -149,6 +164,7 @@ public:
     }
 
     double dot(const Vector& a, const Vector& b) const {
+        double start=now();
         double value = 0;
 #ifdef _OPENMP
 #pragma omp parallel for collapse(2) schedule(static) reduction(+:value)
@@ -158,6 +174,7 @@ public:
                 const auto k = index(i,j);
                 value += a[k]*b[k];
             }
+        phaseTime[REDUCE]+=now()-start;
         sum(&value, 1);
         return hx*hy*value;
     }
@@ -228,6 +245,7 @@ inline Result solve(const Domain& d, double delta, int max_iterations, bool keep
     if (keep_history && d.rank==0) result.history.reserve(max_iterations);
     d.barrier();
     const auto start=std::chrono::steady_clock::now();
+    double tick=now();
     r=d.rhs;
 #ifdef _OPENMP
 #pragma omp parallel for collapse(2) schedule(static)
@@ -238,6 +256,7 @@ inline Result solve(const Domain& d, double delta, int max_iterations, bool keep
             z[k]=r[k]/d.diagonal[k];
             p[k]=z[k];
         }
+    phaseTime[INIT]+=now()-tick;
     const double bnorm=std::sqrt(d.dot(d.rhs,d.rhs));
     double rho=d.dot(r,z), energy=0;
     result.converged=(bnorm==0);
@@ -247,6 +266,7 @@ inline Result solve(const Domain& d, double delta, int max_iterations, bool keep
         if (!(denominator>0) || !(rho>0) || !std::isfinite(denominator) || !std::isfinite(rho))
             throw std::runtime_error("PCG breakdown: nonpositive or nonfinite scalar product");
         const double alpha=rho/denominator;
+        tick=now();
         double step2=0, next_rho=0;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) reduction(+:step2,next_rho)
@@ -268,6 +288,7 @@ inline Result solve(const Domain& d, double delta, int max_iterations, bool keep
         CompensatedSum energy_sum;
         for (double value : row_energy) energy_sum.add(value);
         double sums[3]={step2,next_rho,energy_sum.value()};
+        phaseTime[UPDATE]+=now()-tick;
         d.sum(sums,3);
         step2=sums[0]*d.hx*d.hy;
         next_rho=sums[1]*d.hx*d.hy;
@@ -278,6 +299,7 @@ inline Result solve(const Domain& d, double delta, int max_iterations, bool keep
         const double allowance=128*std::numeric_limits<double>::epsilon()*std::max(1.0,std::abs(energy));
         if (next_energy>energy+allowance) {
             d.apply(w,ap);
+            tick=now();
             double restart_rho=0;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) reduction(+:restart_rho)
@@ -297,6 +319,7 @@ inline Result solve(const Domain& d, double delta, int max_iterations, bool keep
             CompensatedSum restart_sum;
             for (double value : row_energy) restart_sum.add(value);
             double restart[2]={restart_rho,restart_sum.value()};
+            phaseTime[INIT]+=now()-tick;
             d.sum(restart,2);
             rho=restart[0]*d.hx*d.hy;
             energy=restart[1]*d.hx*d.hy;
@@ -312,6 +335,7 @@ inline Result solve(const Domain& d, double delta, int max_iterations, bool keep
             result.history.push_back({iteration,result.restarts,result.step,energy});
         result.converged=(result.step<delta || next_rho==0);
         if (!result.converged) {
+            tick=now();
             const double beta=next_rho/rho;
 #ifdef _OPENMP
 #pragma omp parallel for collapse(2) schedule(static)
@@ -321,12 +345,14 @@ inline Result solve(const Domain& d, double delta, int max_iterations, bool keep
                     const auto k=d.index(i,j);
                     p[k]=z[k]+beta*p[k];
                 }
+            phaseTime[DIRECTION]+=now()-tick;
             rho=next_rho;
         }
     }
     const auto finish=std::chrono::steady_clock::now();
     result.seconds=d.max_time(std::chrono::duration<double>(finish-start).count());
     d.apply(w,ap);
+    tick=now();
 #ifdef _OPENMP
 #pragma omp parallel for collapse(2) schedule(static)
 #endif
@@ -335,6 +361,7 @@ inline Result solve(const Domain& d, double delta, int max_iterations, bool keep
             const auto k=d.index(i,j);
             r[k]=d.rhs[k]-ap[k];
         }
+    phaseTime[FINISH]+=now()-tick;
     const double residual=std::sqrt(d.dot(r,r));
     result.relative_residual=(bnorm==0 ? residual : residual/bnorm);
     return result;

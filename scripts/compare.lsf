@@ -1,0 +1,36 @@
+#!/bin/bash
+#BSUB -q short
+#BSUB -J poisson-compare
+#BSUB -n 20
+#BSUB -x
+#BSUB -R "span[hosts=1]"
+#BSUB -W 00:15
+#BSUB -oo compare-%J.out
+#BSUB -eo compare-%J.err
+set -eo pipefail
+source /etc/profile.d/modules.sh
+module load OpenMPI/4.0.2
+cd "$LS_SUBCWD"
+export LC_ALL=C OMP_DYNAMIC=FALSE
+dir="compare-$LSB_JOBID"
+mkdir "$dir"
+hostname > "$dir/host"
+nvidia-smi > "$dir/devices"
+run_case() {
+    local mode=$1 ranks=$2 threads=$3
+    local target="$dir/$mode-$ranks-$threads.csv"
+    local command=(python3 scripts/pin_rank.py)
+    export OMP_NUM_THREADS="$threads"
+    if [[ $mode == hybrid ]]; then command+=(--threads-per-core 8); fi
+    if [[ $mode == gpu || $mode == mpi || $mode == hybrid ]]; then
+        command=(mpirun -np "$ranks" --map-by core --bind-to core "${command[@]}")
+    fi
+    "${command[@]}" "./build/poisson_$mode" --m "${M:-1000}" --n "${N:-1500}" > "$target"
+    tail -1 "$target"
+}
+run_case gpu 1 1
+run_case gpu 2 1
+run_case omp 1 20
+run_case mpi 20 1
+run_case hybrid 20 8
+run_case seq 1 1

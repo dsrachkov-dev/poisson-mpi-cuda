@@ -1,5 +1,8 @@
 #include "solver.hpp"
 #include <iostream>
+#ifdef USE_GPU
+#include "gpu.cuh"
+#endif
 
 struct Options {
     int m=80, n=80, max_iterations=0;
@@ -43,6 +46,7 @@ Options parse(int argc, char** argv) {
 }
 
 int run(int argc, char** argv) {
+    double begin=now();
     const Options o=parse(argc,argv);
     int rank=0;
 #ifdef USE_MPI
@@ -63,7 +67,16 @@ int run(int argc, char** argv) {
     }
 #endif
     const Domain d(o.m,o.n);
+    phaseTime[SETUP]=now()-begin;
+#ifdef USE_GPU
+    const Result result=solve_gpu(d,o.delta,o.max_iterations,!o.history.empty());
+#else
     const Result result=solve(d,o.delta,o.max_iterations,!o.history.empty());
+#endif
+    double elapsed=d.max_time(now()-begin);
+#ifdef USE_MPI
+    MPI_Allreduce(MPI_IN_PLACE,phaseTime,PHASES,MPI_DOUBLE,MPI_MAX,d.comm);
+#endif
     if (!o.output.empty()) {
         const Vector global=d.gather(result.solution);
         if (d.rank==0) write_solution(d,global,o.output);
@@ -77,7 +90,9 @@ int run(int argc, char** argv) {
                 out<<h.number<<','<<h.restarts<<','<<h.step<<','<<h.energy<<'\n';
             if (!out) throw std::runtime_error("Failed to write history");
         }
-#if defined(USE_MPI) && defined(_OPENMP)
+#ifdef USE_GPU
+        const char* mode="gpu";
+#elif defined(USE_MPI) && defined(_OPENMP)
         const char* mode="hybrid";
 #elif defined(USE_MPI)
         const char* mode="mpi";
@@ -86,11 +101,13 @@ int run(int argc, char** argv) {
 #else
         const char* mode="seq";
 #endif
-        std::cout<<"mode,m,n,processes,threads,px,py,delta,epsilon,iterations,restarts,seconds,step_norm,relative_residual,converged\n";
+        std::cout<<"mode,m,n,processes,threads,px,py,delta,epsilon,iterations,restarts,seconds,step_norm,relative_residual,converged,total,setup,init,apply,reduce,update,direction,halo,global,h2d,d2h,finish\n";
         std::cout<<std::setprecision(17)<<mode<<','<<o.m<<','<<o.n<<','<<d.processes<<','<<threads
                  <<','<<d.px<<','<<d.py<<','<<o.delta<<','<<d.epsilon<<','<<result.iterations
                  <<','<<result.restarts<<','<<result.seconds<<','<<result.step
-                 <<','<<result.relative_residual<<','<<int(result.converged)<<'\n';
+                 <<','<<result.relative_residual<<','<<int(result.converged)<<','<<elapsed;
+        for (double t:phaseTime) std::cout<<','<<t;
+        std::cout<<'\n';
     }
     return result.converged ? 0 : 2;
 }

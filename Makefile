@@ -36,3 +36,13 @@ test: build/test_core
 
 clean:
 	rm -rf build
+
+ARCH = sm_60
+HOST_COMP = mpicc
+NVCC = nvcc
+
+.PHONY: gpu
+gpu: build/poisson_gpu
+
+build/poisson_gpu: src/main.cpp src/gpu.cuh $(HEADERS) Makefile | build
+	$(NVCC) -x cu -std=c++11 -O3 -arch=$(ARCH) -ccbin $(HOST_COMP) -DUSE_MPI -DUSE_GPU -DOMPI_SKIP_MPICXX=1 $< -o $@ -lstdc++ -lm
