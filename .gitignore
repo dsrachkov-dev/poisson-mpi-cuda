@@ -1,0 +1,9 @@
+build/
+__pycache__/
+results/
+dist/
+report/*.aux
+report/*.log
+report/*.out
+report/*.toc
+report/*.synctex.gz

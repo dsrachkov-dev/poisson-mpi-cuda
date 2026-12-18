@@ -1,0 +1,45 @@
+#!/bin/bash
+#BSUB -J poisson-v7
+#BSUB -q short
+#BSUB -n 16
+#BSUB -R "span[hosts=1]"
+#BSUB -x
+#BSUB -W 00:10
+#BSUB -oo results/polus-%J.out
+#BSUB -eo results/polus-%J.err
+
+set -eo pipefail
+source /etc/profile.d/modules.sh
+module load OpenMPI/4.0.2
+export LC_ALL=C
+export OMP_DYNAMIC=FALSE
+export OMP_PROC_BIND=true
+cd "$LS_SUBCWD"
+run_dir="results/polus-${LSB_JOBID}"
+mkdir -p "$run_dir"
+python3 --version > "$run_dir/python.txt" 2>&1
+hostname > "$run_dir/hostname.txt"
+lscpu > "$run_dir/cpu.txt"
+module list > "$run_dir/modules.txt" 2>&1
+g++ --version > "$run_dir/compiler.txt"
+mpirun --version > "$run_dir/mpi.txt"
+python3 -c 'import os; print("\n".join(k+"="+v for k,v in sorted(os.environ.items()) if k.startswith(("LSB_", "LS_", "OMP_", "GOMP_"))))' > "$run_dir/environment.txt"
+find src scripts tests -type f ! -path '*/__pycache__/*' -exec sha256sum {} \; > "$run_dir/source-sha256.txt"
+sha256sum Makefile >> "$run_dir/source-sha256.txt"
+./build/test_core > "$run_dir/core-tests.txt"
+wrapper="python3 $PWD/scripts/pin_rank.py"
+
+run_case() {
+    local mode="$1" m="$2" n="$3" processes="$4" threads="$5"
+    python3 scripts/benchmark.py --site Polus --mode "$mode" --m "$m" --n "$n" \
+      --processes "$processes" --threads "$threads" --repeats 5 \
+      --wrapper "$wrapper" \
+      --launcher "mpirun --bind-to core --map-by slot:PE=${threads} --report-bindings" \
+      --out "$run_dir/${mode}-${m}x${n}-p${processes}-t${threads}"
+}
+
+for size in 20 40 80; do run_case seq "$size" "$size" 1 1; done
+for threads in 1 4 16; do run_case omp 80 80 1 "$threads"; done
+for processes in 1 2 4; do run_case mpi 80 80 "$processes" 1; done
+for processes in 1 2; do run_case hybrid 80 80 "$processes" 4; done
+date -u +%FT%TZ > "$run_dir/COMPLETED"
