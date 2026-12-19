@@ -1,5 +1,9 @@
 #include "solver.hpp"
 #include <iostream>
+#include <sstream>
+
+static std::ostringstream metrics;
+static double programStart, solveEnd;
 #ifdef USE_GPU
 #include "gpu.cuh"
 #endif
@@ -8,7 +12,7 @@ struct Options {
     int m=80, n=80, max_iterations=0;
     double delta=1e-8;
     std::string output, history;
-    bool help=false;
+    bool help=false, fixed=false;
 };
 
 int positive_int(const std::string& text) {
@@ -22,6 +26,7 @@ Options parse(int argc, char** argv) {
     Options o;
     for (int k=1; k<argc; ++k) {
         const std::string key=argv[k];
+        if (key=="--fixed-steps") { o.fixed=true; continue; }
         if (key=="--help") { o.help=true; continue; }
         if (++k==argc) throw std::runtime_error("Missing value for "+key);
         const std::string value=argv[k];
@@ -40,6 +45,7 @@ Options parse(int argc, char** argv) {
     if (o.m<2 || o.n<2 || (static_cast<long long>(o.m)+1)*(static_cast<long long>(o.n)+1)>std::numeric_limits<int>::max())
         throw std::runtime_error("Invalid grid size");
     const int unknowns=(o.m-1)*(o.n-1);
+    if (o.fixed && !o.max_iterations) throw std::runtime_error("--fixed-steps requires --max-iterations");
     if (o.max_iterations==0) o.max_iterations=unknowns;
     if (o.max_iterations>unknowns) throw std::runtime_error("Iteration limit exceeds number of unknowns");
     return o;
@@ -73,6 +79,7 @@ int run(int argc, char** argv) {
 #else
     const Result result=solve(d,o.delta,o.max_iterations,!o.history.empty());
 #endif
+    solveEnd=now();
     double elapsed=d.max_time(now()-begin);
 #ifdef USE_MPI
     MPI_Allreduce(MPI_IN_PLACE,phaseTime,PHASES,MPI_DOUBLE,MPI_MAX,d.comm);
@@ -101,18 +108,20 @@ int run(int argc, char** argv) {
 #else
         const char* mode="seq";
 #endif
-        std::cout<<"mode,m,n,processes,threads,px,py,delta,epsilon,iterations,restarts,seconds,step_norm,relative_residual,converged,total,setup,init,apply,reduce,update,direction,halo,global,h2d,d2h,finish\n";
-        std::cout<<std::setprecision(17)<<mode<<','<<o.m<<','<<o.n<<','<<d.processes<<','<<threads
+        metrics<<"mode,m,n,processes,threads,px,py,delta,epsilon,iterations,restarts,seconds,step_norm,relative_residual,converged,total,setup,init,apply,reduce,update,direction,halo,global,h2d,d2h,finish,program,mpi_init,teardown,mpi_finalize\n";
+        metrics<<std::setprecision(17)<<mode<<','<<o.m<<','<<o.n<<','<<d.processes<<','<<threads
                  <<','<<d.px<<','<<d.py<<','<<o.delta<<','<<d.epsilon<<','<<result.iterations
                  <<','<<result.restarts<<','<<result.seconds<<','<<result.step
                  <<','<<result.relative_residual<<','<<int(result.converged)<<','<<elapsed;
-        for (double t:phaseTime) std::cout<<','<<t;
-        std::cout<<'\n';
+        for (double t:phaseTime) metrics<<','<<t;
+
     }
+    if (o.fixed) return result.iterations==o.max_iterations && !result.restarts ? 0 : 2;
     return result.converged ? 0 : 2;
 }
 
 int main(int argc, char** argv) {
+    programStart=now();
 #ifdef USE_MPI
     int provided=0;
     MPI_Init_thread(&argc,&argv,MPI_THREAD_FUNNELED,&provided);
@@ -121,6 +130,7 @@ int main(int argc, char** argv) {
         MPI_Abort(MPI_COMM_WORLD,1);
     }
 #endif
+    const double ready=now();
     int status=0;
     try { status=run(argc,argv); }
     catch (const std::exception& e) {
@@ -130,8 +140,17 @@ int main(int argc, char** argv) {
         MPI_Abort(MPI_COMM_WORLD,status);
 #endif
     }
+    double endRun=now(), init=0, finalize=0;
 #ifdef USE_MPI
+    init=ready-programStart;
     MPI_Finalize();
+    finalize=now()-endRun;
+#else
+    (void)ready;
 #endif
+    const double end=now();
+    if (!metrics.str().empty())
+        std::cout<<metrics.str()<<std::setprecision(17)<<','<<end-programStart<<','<<init
+                 <<','<<endRun-solveEnd<<','<<finalize<<'\n';
     return status;
 }

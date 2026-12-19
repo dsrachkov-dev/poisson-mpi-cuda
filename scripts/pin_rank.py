@@ -27,13 +27,22 @@ def select_cpus(allowed, threads, per_core=1, base=Path("/sys/devices/system/cpu
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--threads-per-core", type=int, default=1)
+    parser.add_argument("--split-local", action="store_true")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if not args.command:
         parser.error("An executable is required")
     try:
         threads = int(os.environ.get("OMP_NUM_THREADS", "1"))
-        selected = select_cpus(os.sched_getaffinity(0), threads, args.threads_per_core)
+        mask = os.sched_getaffinity(0)
+        if args.split_local:
+            rank = int(os.environ["OMPI_COMM_WORLD_LOCAL_RANK"])
+            ranks = int(os.environ["OMPI_COMM_WORLD_LOCAL_SIZE"])
+            cpus = select_cpus(mask, threads*ranks, args.threads_per_core)
+            selected = cpus[rank*threads:(rank+1)*threads]
+            print("Local rank {} CPUs {}".format(rank,selected),file=sys.stderr,flush=True)
+        else:
+            selected = select_cpus(mask, threads, args.threads_per_core)
     except (ValueError, OSError) as error:
         sys.exit(str(error))
     os.sched_setaffinity(0, selected)

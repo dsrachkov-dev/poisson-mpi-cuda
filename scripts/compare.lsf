@@ -3,7 +3,8 @@
 #BSUB -J poisson-compare
 #BSUB -n 20
 #BSUB -x
-#BSUB -R "span[hosts=1]"
+#BSUB -gpu "num=2"
+#BSUB -R "span[hosts=1] select[ngpus_physical>=2]"
 #BSUB -W 00:15
 #BSUB -oo compare-%J.out
 #BSUB -eo compare-%J.err
@@ -15,22 +16,54 @@ export LC_ALL=C OMP_DYNAMIC=FALSE
 dir="compare-$LSB_JOBID"
 mkdir "$dir"
 hostname > "$dir/host"
-nvidia-smi > "$dir/devices"
+if [[ ${HYBRID_ONLY:-0} != 1 ]]; then nvidia-smi > "$dir/devices"; fi
+m=${M:-1000}
+n=${N:-1500}
+options=(--m "$m" --n "$n")
+if [[ -n ${STEPS:-} ]]; then
+    options+=(--fixed-steps --max-iterations "$STEPS" --delta 1e-30)
+fi
 run_case() {
     local mode=$1 ranks=$2 threads=$3
     local target="$dir/$mode-$ranks-$threads.csv"
     local command=(python3 scripts/pin_rank.py)
     export OMP_NUM_THREADS="$threads"
-    if [[ $mode == hybrid ]]; then command+=(--threads-per-core 8); fi
-    if [[ $mode == gpu || $mode == mpi || $mode == hybrid ]]; then
+    if [[ $mode == hybrid ]]; then
+        command=(mpirun -np "$ranks" --map-by core --bind-to core --report-bindings env OMP_PROC_BIND=false)
+    elif [[ $mode == gpu || $mode == mpi ]]; then
         command=(mpirun -np "$ranks" --map-by core --bind-to core "${command[@]}")
     fi
-    "${command[@]}" "./build/poisson_$mode" --m "${M:-1000}" --n "${N:-1500}" > "$target"
+    local monitor="" code=0
+    if [[ $mode == gpu ]]; then
+        nvidia-smi --query-gpu=timestamp,index,utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits -lms 100 > "$dir/load-$ranks.csv" &
+        monitor=$!
+    fi
+    "${command[@]}" "./build/poisson_$mode" "${options[@]}" > "$target" || code=$?
+    if [[ -n $monitor ]]; then
+        kill "$monitor" || true
+        wait "$monitor" || true
+    fi
+    if [[ -n ${STEPS:-} ]]; then
+        [[ $code == 0 ]]
+        awk -F, -v k="$STEPS" 'NR==2 {ok=($10==k && $11==0 && $15==0)} END {exit !ok}' "$target"
+    else
+        [[ $code == 0 ]]
+    fi
     tail -1 "$target"
 }
+if [[ ${HYBRID_ONLY:-0} == 1 ]]; then
+    lscpu > "$dir/cpu.txt"
+    mpirun -np 20 --map-by core --bind-to core python3 -c 'import os; print(os.environ["OMPI_COMM_WORLD_LOCAL_RANK"], sorted(os.sched_getaffinity(0)))' > "$dir/affinity.txt"
+    run_case hybrid 20 8
+    exit 0
+fi
+if [[ ${PAIR_ONLY:-0} == 1 ]]; then
+    run_case gpu 2 1
+    exit 0
+fi
 run_case gpu 1 1
 run_case gpu 2 1
 run_case omp 1 20
 run_case mpi 20 1
-run_case hybrid 20 8
 run_case seq 1 1
+run_case hybrid 20 8

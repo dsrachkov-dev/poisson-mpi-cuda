@@ -3,7 +3,8 @@
 #BSUB -J poisson-check
 #BSUB -n 20
 #BSUB -x
-#BSUB -R "span[hosts=1]"
+#BSUB -gpu "num=2"
+#BSUB -R "span[hosts=1] select[ngpus_physical>=2]"
 #BSUB -W 00:05
 #BSUB -oo check-%J.out
 #BSUB -eo check-%J.err
